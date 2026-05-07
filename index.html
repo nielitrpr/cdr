@@ -1,0 +1,818 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>CDR Intelligence Dashboard</title>
+
+<!--
+====================================================================
+  CDR INTELLIGENCE DASHBOARD — SETUP GUIDE
+====================================================================
+
+HOW TO CONNECT YOUR LIVE GOOGLE SHEET DATA
+────────────────────────────────────────────
+
+STEP 1 — Publish your Google Sheet as CSV
+  1. Open your Google Sheet in a browser.
+  2. Click  File → Share → Publish to web
+  3. In the dialog:
+       • "Link" tab
+       • Select your sheet  →  "Sheet1"
+       • Change format to   →  "Comma-separated values (.csv)"
+  4. Click "Publish" and copy the generated URL.
+     It will look like:
+     https://docs.google.com/spreadsheets/d/YOUR_ID/pub?gid=0&single=true&output=csv
+
+STEP 2 — Paste the URL into the JS constant below
+  Find this line (around line 100):
+      const SHEET_CSV_URL = "YOUR_CSV_URL_HERE";
+  Replace "YOUR_CSV_URL_HERE" with the URL you copied.
+
+STEP 3 — CORS issues?
+  Google Sheets' "Publish to web" CSV links are publicly accessible
+  and work without CORS issues from any browser.
+  If you see a network error, check that:
+    • The sheet is published (not just shared)
+    • The gid parameter matches your target sheet tab
+  Alternative: deploy a Google Apps Script web app that serves the CSV
+  and set its access to "Anyone, even anonymous".
+
+STEP 4 — Deploy
+  Upload this single index.html file to any static host
+  (GitHub Pages, Netlify, Vercel, or just open locally).
+  Data refreshes automatically every 60 seconds.
+====================================================================
+-->
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Barlow+Condensed:wght@400;600;700;900&family=Barlow:wght@300;400;500&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+
+<style>
+  :root {
+    --bg:         #08090d;
+    --surface:    #0e1018;
+    --surface2:   #141720;
+    --border:     #1e2535;
+    --accent:     #00e5ff;
+    --accent2:    #ff4d6d;
+    --accent3:    #7cfc00;
+    --text:       #d0d8f0;
+    --muted:      #5a6480;
+    --font-mono:  'Share Tech Mono', monospace;
+    --font-cond:  'Barlow Condensed', sans-serif;
+    --font-body:  'Barlow', sans-serif;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-body);
+    font-size: 14px;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* ── scanline overlay ── */
+  body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background: repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 2px,
+      rgba(0,229,255,.018) 2px,
+      rgba(0,229,255,.018) 4px
+    );
+    pointer-events: none;
+    z-index: 9999;
+  }
+
+  /* ── header ── */
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 28px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    position: sticky; top: 0; z-index: 100;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .logo {
+    display: flex; align-items: center; gap: 12px;
+  }
+  .logo-icon {
+    width: 36px; height: 36px;
+    border: 1.5px solid var(--accent);
+    border-radius: 4px;
+    display: grid; place-items: center;
+    font-family: var(--font-cond);
+    font-size: 11px; font-weight: 900;
+    color: var(--accent);
+    letter-spacing: .08em;
+    text-shadow: 0 0 8px var(--accent);
+    box-shadow: 0 0 12px rgba(0,229,255,.15);
+  }
+  .logo-text { font-family: var(--font-cond); font-size: 20px; font-weight: 700; letter-spacing: .12em; color: #fff; }
+  .logo-sub  { font-family: var(--font-mono); font-size: 9px; color: var(--muted); letter-spacing: .2em; text-transform: uppercase; }
+
+  .header-right { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
+  .badge {
+    font-family: var(--font-mono); font-size: 10px; letter-spacing: .12em;
+    padding: 3px 10px;
+    border-radius: 2px;
+    text-transform: uppercase;
+  }
+  .badge-classified { background: rgba(255,77,109,.15); border: 1px solid var(--accent2); color: var(--accent2); }
+  .badge-live { background: rgba(0,229,255,.08); border: 1px solid var(--accent); color: var(--accent); display: flex; align-items: center; gap: 6px; }
+  .pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--accent3); animation: pulse 1.4s ease-in-out infinite; }
+  @keyframes pulse { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:.4;transform:scale(.8)} }
+
+  #refresh-timer { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+
+  /* ── main layout ── */
+  main { padding: 24px 28px; max-width: 1600px; margin: 0 auto; }
+
+  /* ── case banner ── */
+  .case-banner {
+    background: linear-gradient(135deg, rgba(0,229,255,.06), rgba(255,77,109,.04));
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent2);
+    border-radius: 4px;
+    padding: 12px 20px;
+    margin-bottom: 24px;
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  }
+  .case-label { font-family: var(--font-mono); font-size: 10px; color: var(--accent2); letter-spacing: .2em; text-transform: uppercase; }
+  .case-title { font-family: var(--font-cond); font-size: 17px; font-weight: 700; color: #fff; letter-spacing: .06em; }
+
+  /* ── summary cards ── */
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-bottom: 24px; }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 18px 20px;
+    position: relative;
+    overflow: hidden;
+    transition: border-color .25s;
+  }
+  .card:hover { border-color: var(--accent); }
+  .card::after {
+    content: '';
+    position: absolute; top: 0; left: 0; right: 0; height: 2px;
+    background: var(--card-accent, var(--accent));
+  }
+  .card-label { font-family: var(--font-mono); font-size: 9px; color: var(--muted); letter-spacing: .2em; text-transform: uppercase; margin-bottom: 10px; }
+  .card-value { font-family: var(--font-cond); font-size: 38px; font-weight: 900; color: var(--card-accent, var(--accent)); line-height: 1; }
+  .card-sub { font-family: var(--font-mono); font-size: 10px; color: var(--muted); margin-top: 6px; }
+
+  /* ── section titles ── */
+  .section-title {
+    font-family: var(--font-cond);
+    font-size: 13px; font-weight: 700;
+    letter-spacing: .25em; text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 14px;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .section-title::before {
+    content: '';
+    display: inline-block; width: 3px; height: 14px;
+    background: var(--accent);
+    border-radius: 2px;
+  }
+
+  /* ── charts row ── */
+  .charts-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; margin-bottom: 24px; }
+  .chart-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 20px;
+  }
+  .chart-wrapper { position: relative; height: 240px; }
+
+  /* ── second row charts ── */
+  .charts-row2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; margin-bottom: 24px; }
+
+  /* ── filter bar ── */
+  .filter-bar {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 16px 20px;
+    margin-bottom: 16px;
+    display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+  }
+  .filter-bar input, .filter-bar select {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    padding: 8px 12px;
+    border-radius: 4px;
+    outline: none;
+    transition: border-color .2s;
+    flex: 1; min-width: 160px;
+  }
+  .filter-bar input:focus, .filter-bar select:focus { border-color: var(--accent); }
+  .filter-bar input::placeholder { color: var(--muted); }
+  .filter-bar select option { background: var(--bg); }
+  .filter-label { font-family: var(--font-mono); font-size: 10px; color: var(--muted); letter-spacing: .12em; text-transform: uppercase; white-space: nowrap; }
+
+  /* ── table ── */
+  .table-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+    margin-bottom: 24px;
+  }
+  .table-header {
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+  }
+  #record-count { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+  .table-scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  thead th {
+    background: var(--surface2);
+    padding: 10px 14px;
+    text-align: left;
+    font-family: var(--font-cond);
+    font-size: 11px; font-weight: 700;
+    letter-spacing: .15em; text-transform: uppercase;
+    color: var(--muted);
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    border-bottom: 1px solid var(--border);
+    transition: color .2s;
+  }
+  thead th:hover { color: var(--accent); }
+  thead th.sorted { color: var(--accent); }
+  thead th.sorted::after { content: ' ↕'; font-size: 9px; }
+  tbody tr { border-bottom: 1px solid rgba(30,37,53,.8); transition: background .15s; }
+  tbody tr:hover { background: var(--surface2); }
+  tbody td { padding: 9px 14px; font-family: var(--font-mono); font-size: 11px; color: var(--text); white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+
+  /* call type badges */
+  .tag {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 3px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .08em;
+    font-family: var(--font-cond);
+    text-transform: uppercase;
+  }
+  .tag-call_in  { background: rgba(0,229,255,.12);  color: var(--accent);  border: 1px solid rgba(0,229,255,.3); }
+  .tag-call_out { background: rgba(124,252,0,.10);   color: var(--accent3); border: 1px solid rgba(124,252,0,.3); }
+  .tag-sms_in   { background: rgba(255,196,0,.10);   color: #ffc400;        border: 1px solid rgba(255,196,0,.3); }
+  .tag-sms_out  { background: rgba(255,153,0,.10);   color: #ff9900;        border: 1px solid rgba(255,153,0,.3); }
+  .tag-vdo-in   { background: rgba(200,80,255,.10);  color: #c850ff;        border: 1px solid rgba(200,80,255,.3); }
+  .tag-vdo-out  { background: rgba(200,80,255,.10);  color: #c850ff;        border: 1px solid rgba(200,80,255,.3); }
+  .tag-default  { background: rgba(90,100,128,.15);  color: var(--muted);   border: 1px solid var(--border); }
+
+  .op-tag { display: inline-block; padding: 1px 7px; border-radius: 2px; font-size: 10px; font-family: var(--font-cond); font-weight: 700; letter-spacing: .05em; }
+  .op-airtel   { background: rgba(255,77,109,.15); color: var(--accent2); }
+  .op-jio      { background: rgba(0,90,255,.15);   color: #4a9eff; }
+  .op-vi       { background: rgba(200,80,255,.15); color: #c850ff; }
+  .op-bsnl     { background: rgba(0,229,120,.15);  color: #00e578; }
+  .op-default  { background: rgba(90,100,128,.15); color: var(--muted); }
+
+  /* ── pagination ── */
+  .pagination { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+  .page-btn {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    font-family: var(--font-mono); font-size: 11px;
+    padding: 5px 12px; border-radius: 3px; cursor: pointer;
+    transition: all .2s;
+  }
+  .page-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  .page-btn:disabled { opacity: .3; cursor: not-allowed; }
+  .page-btn.active { border-color: var(--accent); color: var(--accent); background: rgba(0,229,255,.08); }
+  #page-info { font-family: var(--font-mono); font-size: 10px; color: var(--muted); }
+
+  /* ── loading / error ── */
+  #loading {
+    position: fixed; inset: 0; background: var(--bg);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    z-index: 200; gap: 16px;
+  }
+  .spinner {
+    width: 40px; height: 40px;
+    border: 2px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #loading-msg { font-family: var(--font-mono); font-size: 12px; color: var(--muted); letter-spacing: .15em; }
+
+  #error-banner {
+    display: none;
+    background: rgba(255,77,109,.08);
+    border: 1px solid var(--accent2);
+    border-radius: 6px;
+    padding: 14px 20px;
+    margin-bottom: 20px;
+    font-family: var(--font-mono); font-size: 12px; color: var(--accent2);
+  }
+
+  /* ── footer ── */
+  footer {
+    text-align: center;
+    padding: 16px;
+    font-family: var(--font-mono); font-size: 10px; color: var(--muted);
+    border-top: 1px solid var(--border);
+    letter-spacing: .1em;
+  }
+
+  /* ── responsive ── */
+  @media (max-width: 600px) {
+    main { padding: 16px; }
+    header { padding: 10px 16px; }
+    .card-value { font-size: 28px; }
+  }
+</style>
+</head>
+<body>
+
+<!-- Loading overlay -->
+<div id="loading">
+  <div class="spinner"></div>
+  <div id="loading-msg">FETCHING CDR DATA...</div>
+</div>
+
+<!-- Header -->
+<header>
+  <div class="logo">
+    <div class="logo-icon">CDR</div>
+    <div>
+      <div class="logo-text">INTELLIGENCE DASHBOARD</div>
+      <div class="logo-sub">Call Detail Record Analysis System</div>
+    </div>
+  </div>
+  <div class="header-right">
+    <span class="badge badge-classified">Confidential</span>
+    <span class="badge badge-live"><span class="pulse"></span> Live Feed</span>
+    <span id="refresh-timer">Next refresh: 60s</span>
+  </div>
+</header>
+
+<main>
+  <!-- Error banner -->
+  <div id="error-banner"></div>
+
+  <!-- Case banner -->
+  <div class="case-banner" id="case-banner">
+    <span class="case-label">Active Case</span>
+    <span class="case-title" id="case-title">Loading...</span>
+  </div>
+
+  <!-- Summary Cards -->
+  <div class="cards">
+    <div class="card" style="--card-accent:var(--accent)">
+      <div class="card-label">Total Records</div>
+      <div class="card-value" id="stat-total">—</div>
+      <div class="card-sub">CDR entries loaded</div>
+    </div>
+    <div class="card" style="--card-accent:var(--accent3)">
+      <div class="card-label">Unique A-Party</div>
+      <div class="card-value" id="stat-aParty">—</div>
+      <div class="card-sub">Distinct subscribers</div>
+    </div>
+    <div class="card" style="--card-accent:#ffc400">
+      <div class="card-label">Total Duration</div>
+      <div class="card-value" id="stat-duration">—</div>
+      <div class="card-sub" id="stat-duration-sub">seconds</div>
+    </div>
+    <div class="card" style="--card-accent:var(--accent2)">
+      <div class="card-label">Unique Towers</div>
+      <div class="card-value" id="stat-towers">—</div>
+      <div class="card-sub">Cell tower IDs</div>
+    </div>
+    <div class="card" style="--card-accent:#c850ff">
+      <div class="card-label">Unique IMEI</div>
+      <div class="card-value" id="stat-imei">—</div>
+      <div class="card-sub">Device identifiers</div>
+    </div>
+    <div class="card" style="--card-accent:#4a9eff">
+      <div class="card-label">Date Range</div>
+      <div class="card-value" style="font-size:18px;line-height:1.4" id="stat-dates">—</div>
+      <div class="card-sub">Activity window</div>
+    </div>
+  </div>
+
+  <!-- Charts Row 1 -->
+  <div class="section-title">Network & Call Intelligence</div>
+  <div class="charts-row">
+    <div class="chart-card">
+      <div class="section-title" style="margin-bottom:12px">Operator Distribution</div>
+      <div class="chart-wrapper"><canvas id="chart-operator"></canvas></div>
+    </div>
+    <div class="chart-card">
+      <div class="section-title" style="margin-bottom:12px">Call Type Breakdown</div>
+      <div class="chart-wrapper"><canvas id="chart-calltype"></canvas></div>
+    </div>
+    <div class="chart-card">
+      <div class="section-title" style="margin-bottom:12px">Connection Type</div>
+      <div class="chart-wrapper"><canvas id="chart-contype"></canvas></div>
+    </div>
+  </div>
+
+  <!-- Charts Row 2 -->
+  <div class="charts-row2">
+    <div class="chart-card" style="grid-column: 1 / -1;">
+      <div class="section-title" style="margin-bottom:12px">Activity by Hour of Day</div>
+      <div class="chart-wrapper" style="height:200px"><canvas id="chart-hourly"></canvas></div>
+    </div>
+  </div>
+
+  <!-- Filter bar -->
+  <div class="section-title">Record Explorer</div>
+  <div class="filter-bar">
+    <span class="filter-label">Filter</span>
+    <input type="text" id="search-input" placeholder="Search A-Party, B-Party, Tower, IMEI…" />
+    <select id="filter-calltype">
+      <option value="">All Call Types</option>
+    </select>
+    <select id="filter-operator">
+      <option value="">All Operators</option>
+    </select>
+    <select id="filter-contype">
+      <option value="">All Con Types</option>
+    </select>
+  </div>
+
+  <!-- Data Table -->
+  <div class="table-card">
+    <div class="table-header">
+      <div class="section-title" style="margin-bottom:0">CDR Records</div>
+      <span id="record-count">0 records</span>
+    </div>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th data-col="TowerName">#</th>
+            <th data-col="A Party">A-Party</th>
+            <th data-col="B Party">B-Party</th>
+            <th data-col="Date">Date</th>
+            <th data-col="Time">Time</th>
+            <th data-col="Duration">Duration</th>
+            <th data-col="Call Type">Call Type</th>
+            <th data-col="Operator">Operator</th>
+            <th data-col="Con Type">Con Type</th>
+            <th data-col="TowerName">Tower</th>
+            <th data-col="IMEI">IMEI</th>
+          </tr>
+        </thead>
+        <tbody id="table-body"></tbody>
+      </table>
+    </div>
+    <div class="pagination">
+      <span id="page-info"></span>
+      <button class="page-btn" id="btn-prev">← Prev</button>
+      <span id="page-numbers"></span>
+      <button class="page-btn" id="btn-next">Next →</button>
+    </div>
+  </div>
+</main>
+
+<footer>
+  CDR INTELLIGENCE DASHBOARD &nbsp;|&nbsp; AUTO-REFRESH EVERY 60s &nbsp;|&nbsp;
+  <span id="last-updated">Not yet loaded</span>
+</footer>
+
+<script>
+// ============================================================
+//  ▶ REPLACE THIS URL with your Google Sheet "Publish to web"
+//    CSV link (File → Share → Publish to web → CSV)
+// ============================================================
+const SHEET_CSV_URL = "https://docs.google.com/spreadsheets/d/1hwjI9z41Jcq-OjbbrIByjGUvoL53fmzK2cWJUrEpXI8/pub?gid=0&single=true&output=csv";
+// ============================================================
+
+const REFRESH_INTERVAL = 60; // seconds
+
+// ── State ────────────────────────────────────────────────────
+let allData    = [];
+let filtered   = [];
+let sortCol    = null;
+let sortAsc    = true;
+let currentPage = 1;
+const PAGE_SIZE = 20;
+let countdown  = REFRESH_INTERVAL;
+
+// Chart instances
+const charts = {};
+
+// ── Colour helpers ───────────────────────────────────────────
+const PALETTE = [
+  '#00e5ff','#ff4d6d','#7cfc00','#ffc400','#c850ff',
+  '#4a9eff','#ff9900','#00e578','#ff6b6b','#a8edea'
+];
+
+function callTypeTag(ct) {
+  const k = (ct||'').toLowerCase().replace(/\s/g,'-');
+  const cls = ['call_in','call_out','sms_in','sms_out','vdo-in','vdo-out'].includes(k)
+    ? `tag-${k}` : 'tag-default';
+  return `<span class="tag ${cls}">${ct||'—'}</span>`;
+}
+function operatorTag(op) {
+  const k = (op||'').toLowerCase();
+  let cls = 'op-default';
+  if (k.includes('airtel')) cls='op-airtel';
+  else if (k.includes('jio')) cls='op-jio';
+  else if (k.includes('vi') || k.includes('vodafone') || k.includes('idea')) cls='op-vi';
+  else if (k.includes('bsnl')) cls='op-bsnl';
+  return `<span class="op-tag ${cls}">${op||'—'}</span>`;
+}
+
+// ── Fetch & parse ────────────────────────────────────────────
+async function fetchData() {
+  const url = SHEET_CSV_URL + "&t=" + Date.now(); // cache-bust
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const text = await resp.text();
+  const parsed = Papa.parse(text, { header: true, skipEmptyLines: true });
+  return parsed.data;
+}
+
+// ── Statistics ───────────────────────────────────────────────
+function computeStats(data) {
+  const aParties = new Set(data.map(r => r['A Party']));
+  const towers   = new Set(data.map(r => r['TowerName']));
+  const imeis    = new Set(data.map(r => r['IMEI']));
+  const duration = data.reduce((s,r) => s + (parseInt(r['Duration'])||0), 0);
+  const dates    = data.map(r => r['Date']).filter(Boolean);
+
+  document.getElementById('stat-total').textContent    = data.length.toLocaleString();
+  document.getElementById('stat-aParty').textContent   = aParties.size.toLocaleString();
+  document.getElementById('stat-towers').textContent   = towers.size.toLocaleString();
+  document.getElementById('stat-imei').textContent     = imeis.size.toLocaleString();
+
+  const hrs = Math.floor(duration/3600), mins = Math.floor((duration%3600)/60), secs = duration%60;
+  document.getElementById('stat-duration').textContent = hrs > 0
+    ? `${hrs}h ${mins}m` : `${mins}m ${secs}s`;
+  document.getElementById('stat-duration-sub').textContent = `${duration.toLocaleString()} seconds total`;
+
+  if (dates.length) {
+    const sorted = [...new Set(dates)].sort();
+    document.getElementById('stat-dates').textContent =
+      sorted[0] === sorted[sorted.length-1]
+        ? sorted[0]
+        : `${sorted[0]} → ${sorted[sorted.length-1]}`;
+  }
+
+  // Case title from Crime column
+  const crimes = [...new Set(data.map(r => r['Crime']).filter(Boolean))];
+  document.getElementById('case-title').textContent = crimes[0] || 'Unknown Case';
+}
+
+// ── Charts ───────────────────────────────────────────────────
+function countBy(data, col) {
+  const m = {};
+  data.forEach(r => { const v = r[col]||'Unknown'; m[v] = (m[v]||0)+1; });
+  return m;
+}
+
+const baseChartOpts = {
+  responsive: true, maintainAspectRatio: false,
+  plugins: { legend: { labels: { color: '#5a6480', font: { family:'Barlow Condensed', size:11 } } } }
+};
+
+function buildChart(id, type, labels, values, colors, opts={}) {
+  const ctx = document.getElementById(id).getContext('2d');
+  if (charts[id]) charts[id].destroy();
+  charts[id] = new Chart(ctx, {
+    type,
+    data: {
+      labels,
+      datasets: [{
+        data: values,
+        backgroundColor: colors,
+        borderColor: colors.map(c => c + '99'),
+        borderWidth: 1,
+        ...opts
+      }]
+    },
+    options: {
+      ...baseChartOpts,
+      plugins: {
+        ...baseChartOpts.plugins,
+        ...( opts.legendOpts ? { legend: { ...baseChartOpts.plugins.legend, ...opts.legendOpts } } : {} )
+      }
+    }
+  });
+}
+
+function buildBarChart(id, labels, values, label='Count') {
+  const ctx = document.getElementById(id).getContext('2d');
+  if (charts[id]) charts[id].destroy();
+  charts[id] = new Chart(ctx, {
+    type: 'bar',
+    data: {
+      labels,
+      datasets: [{
+        label,
+        data: values,
+        backgroundColor: PALETTE.map(c => c + '88'),
+        borderColor: PALETTE,
+        borderWidth: 1
+      }]
+    },
+    options: {
+      ...baseChartOpts,
+      plugins: {
+        ...baseChartOpts.plugins,
+        legend: { display: false }
+      },
+      scales: {
+        x: { ticks: { color: '#5a6480', font: { family:'Share Tech Mono', size:10 } }, grid: { color: '#1e2535' } },
+        y: { ticks: { color: '#5a6480', font: { family:'Share Tech Mono', size:10 } }, grid: { color: '#1e2535' } }
+      }
+    }
+  });
+}
+
+function renderCharts(data) {
+  // Operator pie
+  const opMap = countBy(data, 'Operator');
+  buildChart('chart-operator','doughnut', Object.keys(opMap), Object.values(opMap), PALETTE.slice(0,Object.keys(opMap).length));
+
+  // Call type bar
+  const ctMap = countBy(data, 'Call Type');
+  buildBarChart('chart-calltype', Object.keys(ctMap), Object.values(ctMap), 'Records');
+
+  // Con type doughnut
+  const conMap = countBy(data, 'Con Type');
+  buildChart('chart-contype','doughnut', Object.keys(conMap), Object.values(conMap), ['#00e5ff88','#ff4d6d88','#7cfc0088']);
+
+  // Hourly bar
+  const hourMap = {};
+  for (let h=0;h<24;h++) hourMap[String(h).padStart(2,'0')] = 0;
+  data.forEach(r => {
+    const t = (r['Time']||'').split(':')[0].padStart(2,'0');
+    if (t in hourMap) hourMap[t]++;
+  });
+  buildBarChart('chart-hourly', Object.keys(hourMap), Object.values(hourMap), 'Events');
+}
+
+// ── Filters & table ──────────────────────────────────────────
+function populateFilters(data) {
+  const fill = (id, col) => {
+    const sel = document.getElementById(id);
+    const cur = sel.value;
+    const vals = [...new Set(data.map(r => r[col]).filter(Boolean))].sort();
+    sel.innerHTML = `<option value="">All ${col}</option>`;
+    vals.forEach(v => { const o = new Option(v,v); if (v===cur) o.selected=true; sel.add(o); });
+  };
+  fill('filter-calltype','Call Type');
+  fill('filter-operator','Operator');
+  fill('filter-contype','Con Type');
+}
+
+function applyFilters() {
+  const q    = document.getElementById('search-input').value.toLowerCase();
+  const ct   = document.getElementById('filter-calltype').value;
+  const op   = document.getElementById('filter-operator').value;
+  const con  = document.getElementById('filter-contype').value;
+
+  filtered = allData.filter(r => {
+    if (ct  && r['Call Type'] !== ct)  return false;
+    if (op  && r['Operator']  !== op)  return false;
+    if (con && r['Con Type']  !== con) return false;
+    if (q) {
+      const haystack = [r['A Party'],r['B Party'],r['TowerName'],r['IMEI'],r['IMSI'],r['AreaLocation']].join(' ').toLowerCase();
+      if (!haystack.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (sortCol) {
+    filtered.sort((a,b) => {
+      let va = a[sortCol]||'', vb = b[sortCol]||'';
+      const na = parseFloat(va), nb = parseFloat(vb);
+      if (!isNaN(na)&&!isNaN(nb)) { va=na; vb=nb; }
+      if (va<vb) return sortAsc?-1:1;
+      if (va>vb) return sortAsc?1:-1;
+      return 0;
+    });
+  }
+
+  currentPage = 1;
+  renderTable();
+}
+
+function renderTable() {
+  const tbody = document.getElementById('table-body');
+  const total = filtered.length;
+  const pages = Math.max(1, Math.ceil(total/PAGE_SIZE));
+  if (currentPage > pages) currentPage = pages;
+
+  const start = (currentPage-1)*PAGE_SIZE;
+  const slice = filtered.slice(start, start+PAGE_SIZE);
+
+  tbody.innerHTML = slice.map((r, i) => `
+    <tr>
+      <td style="color:var(--muted)">${start+i+1}</td>
+      <td title="${r['A Party SDR']||''}">${r['A Party']||'—'}</td>
+      <td title="${r['B Party SDR']||''}">${(r['B Party']||'—').substring(0,20)}</td>
+      <td>${r['Date']||'—'}</td>
+      <td>${r['Time']||'—'}</td>
+      <td style="color:var(--accent3)">${r['Duration']||'0'}s</td>
+      <td>${callTypeTag(r['Call Type'])}</td>
+      <td>${operatorTag(r['Operator'])}</td>
+      <td style="font-size:10px;color:var(--muted)">${r['Con Type']||'—'}</td>
+      <td style="color:var(--muted)">${(r['TowerName']||'—').substring(0,12)}</td>
+      <td style="color:var(--muted);font-size:10px">${r['IMEI']||'—'}</td>
+    </tr>`).join('');
+
+  document.getElementById('record-count').textContent = `${total.toLocaleString()} records`;
+
+  // pagination
+  document.getElementById('page-info').textContent = `Page ${currentPage} of ${pages}`;
+  document.getElementById('btn-prev').disabled = currentPage <= 1;
+  document.getElementById('btn-next').disabled = currentPage >= pages;
+
+  // page number buttons (show ±2)
+  const nums = document.getElementById('page-numbers');
+  nums.innerHTML = '';
+  let lo = Math.max(1, currentPage-2), hi = Math.min(pages, currentPage+2);
+  for (let p=lo;p<=hi;p++) {
+    const b = document.createElement('button');
+    b.className = 'page-btn' + (p===currentPage?' active':'');
+    b.textContent = p;
+    b.addEventListener('click', ()=>{ currentPage=p; renderTable(); });
+    nums.appendChild(b);
+  }
+}
+
+// ── Refresh logic ────────────────────────────────────────────
+async function loadAndRender() {
+  try {
+    document.getElementById('error-banner').style.display = 'none';
+    const data = await fetchData();
+    allData = data;
+    computeStats(data);
+    renderCharts(data);
+    populateFilters(data);
+    applyFilters();
+    const now = new Date();
+    document.getElementById('last-updated').textContent =
+      'Last updated: ' + now.toLocaleTimeString();
+    document.getElementById('loading').style.display = 'none';
+  } catch(err) {
+    document.getElementById('loading').style.display = 'none';
+    const eb = document.getElementById('error-banner');
+    eb.style.display = 'block';
+    eb.textContent = `⚠ Failed to fetch CDR data: ${err.message}. Check your CSV URL and that the sheet is published.`;
+  }
+}
+
+// Countdown timer
+setInterval(() => {
+  countdown--;
+  if (countdown <= 0) { countdown = REFRESH_INTERVAL; loadAndRender(); }
+  document.getElementById('refresh-timer').textContent = `Next refresh: ${countdown}s`;
+}, 1000);
+
+// Sort
+document.querySelectorAll('thead th[data-col]').forEach(th => {
+  th.addEventListener('click', () => {
+    const col = th.dataset.col;
+    if (sortCol === col) sortAsc = !sortAsc;
+    else { sortCol = col; sortAsc = true; }
+    document.querySelectorAll('thead th').forEach(t => t.classList.remove('sorted'));
+    th.classList.add('sorted');
+    applyFilters();
+  });
+});
+
+// Search & filter events
+['search-input','filter-calltype','filter-operator','filter-contype'].forEach(id => {
+  document.getElementById(id).addEventListener('input', applyFilters);
+});
+document.getElementById('btn-prev').addEventListener('click', () => { if(currentPage>1){currentPage--;renderTable();} });
+document.getElementById('btn-next').addEventListener('click', () => { currentPage++;renderTable(); });
+
+// Initial load
+loadAndRender();
+</script>
+</body>
+</html>
